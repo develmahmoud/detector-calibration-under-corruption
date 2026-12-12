@@ -1,0 +1,21 @@
+# Data and large intermediate files are not part of the repository
+data/
+*.zip
+outputs/detections/
+*.pt
+*.pth
+
+# Personal files
+cookies.txt
+*.env
+
+# Python / Jupyter / LaTeX clutter
+__pycache__/
+.ipynb_checkpoints/
+*.aux
+*.log
+*.out
+*.bbl
+*.blg
+*.synctex.gz
+.DS_Store

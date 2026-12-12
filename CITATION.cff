@@ -1,0 +1,16 @@
+cff-version: 1.2.0
+message: "If you use this code or these results, please cite them as below."
+title: "Stable Calibration Error, Shifting Causes: Object Detectors Under Image Corruption and Adverse Weather"
+type: software
+authors:
+  - family-names: "Sani"
+    given-names: "Mahmoud Muhammad"
+date-released: 2026-12-15
+license: MIT
+keywords:
+  - object detection
+  - confidence calibration
+  - image corruptions
+  - adverse weather
+  - YOLO
+  - RT-DETR

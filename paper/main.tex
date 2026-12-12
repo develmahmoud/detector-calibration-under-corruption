@@ -1,0 +1,449 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,backgrounds}
+\usepackage[hidelinks]{hyperref}
+\usepackage{url}
+
+\newcommand{\DECE}{\mathrm{D\text{-}ECE}}
+
+\begin{document}
+
+\title{Stable Calibration Error, Shifting Causes:\\
+Object Detectors Under Image Corruption and Adverse Weather}
+
+\author{\IEEEauthorblockN{Mahmoud Muhammad Sani}
+\IEEEauthorblockA{\textit{Artificial Intelligence and Cognitive Systems} \\
+Student ID: 255129035 \\
+% Add your department, university and e-mail address here
+}}
+
+\maketitle
+
+% =====================================================================
+\begin{abstract}
+Object detectors give every box a confidence score, and downstream systems act on that score. We study how this confidence behaves when images are corrupted, using three pretrained COCO detectors with different designs: YOLO11l, RT-DETR-L and Faster R-CNN. On 1,000 COCO val2017 test images under six corruptions at three severities, we measure the detection expected calibration error (D-ECE), its sign, and 95\% bootstrap intervals. Each detector has a stable direction of miscalibration that is already present on clean images: at a threshold of 0.3, YOLO11l is under-confident, RT-DETR-L mildly over-confident and Faster R-CNN strongly over-confident. Corruption neither flips these directions nor raises D-ECE consistently. To explain this, we label every kept box by error type and split the confidence gap exactly into an over-confidence term and an under-confidence term. Under corruption both terms grow: correct boxes lose confidence (significant in 17 of 18 detector--corruption pairs) while class-confusion errors become more frequent (16 of 18). The two changes largely cancel, so a flat D-ECE hides a real change in behaviour. Platt scaling and isotonic regression fitted on clean images still remove most of the error, although their residual error rises by a factor of about 2 to 4.5 at the highest severity; fitting them on a mix of other corruptions helps modestly and mainly for RT-DETR-L. At a fixed decision rule, corruption shows up mainly as missed objects rather than lost precision. On 406 real fog, night, rain and snow images from the ACDC driving dataset, all three detectors keep the same direction of miscalibration; for YOLO11l and RT-DETR-L, correct boxes carry less confidence and class confusion is more frequent than on clean COCO, and for YOLO11l these effects no longer cancel, so its under-confidence grows. Clean-fitted calibrators transfer to the real images, whereas the corruption-mixed calibrator brings no significant further gain.
+\end{abstract}
+
+\begin{IEEEkeywords}
+object detection, confidence calibration, image corruptions, distribution shift, error analysis, YOLO, RT-DETR
+\end{IEEEkeywords}
+
+% =====================================================================
+\section{Introduction}
+
+When an object detector reports a pedestrian with confidence 0.85, the number is meant to say how likely the box is to be right. A detector is \emph{well calibrated} when this holds: among all boxes scored around 0.8, about 80\% are correct. Calibration matters because confidence is not just displayed; it is thresholded, ranked and passed to later decisions, such as whether a vehicle should brake.
+
+Real images are often degraded by sensor noise, motion, defocus, fog or compression. Detectors are known to lose much of their accuracy under such corruptions~\cite{michaelis2019}, and post-hoc calibrators can repair miscalibration on clean data~\cite{kuzucu2024}. Less is known about what corruption does to the confidence scores themselves, how this differs across detector designs, and \emph{why}. Prior studies mostly report calibration error as one unsigned number~\cite{huseljic2022,mahin2026}, which cannot tell an over-confident detector from an under-confident one, and cannot show what changes underneath.
+
+We address four research questions:
+\begin{itemize}
+\item \textbf{RQ1:} How do calibration error and its direction change with corruption type and severity for three detectors of different design, and do the findings hold on real adverse-weather images?
+\item \textbf{RQ2:} What determines the direction of miscalibration, and how does corruption change it?
+\item \textbf{RQ3:} Do calibrators fitted on clean images still work on corrupted and real adverse-weather images, and does fitting them on synthetic corruptions help on an unseen corruption or on real weather?
+\item \textbf{RQ4:} What do these effects mean at a fixed decision rule, in terms of delivered precision and missed people?
+\end{itemize}
+
+Before the full study we expected that calibration error would grow with severity (H1), that the direction of miscalibration would flip at high severity, as suggested by a preliminary 300-image run (H2), that clean-fitted calibrators would lose part of their benefit (H3), that corruption-mixed calibration would beat clean-only calibration on unseen corruptions (H4), and that duplicate boxes would matter more for detectors that rely on non-maximum suppression (NMS) (H5). Only H3 was supported in full; Section~\ref{sec:discussion} discusses what the data showed instead.
+
+Our contributions are:
+\begin{itemize}
+\item a controlled, inference-only comparison of YOLO11l, RT-DETR-L and Faster R-CNN under six corruptions and three severities, reporting the \emph{sign} of calibration error with paired bootstrap intervals;
+\item an exact decomposition of the confidence gap into an over-confidence and an under-confidence term, combined with an error-type analysis, which shows that a stable calibration error under corruption hides two opposing changes;
+\item a leave-one-corruption-out test of corruption-mixed post-hoc calibration, and an analysis of fixed decision rules in terms of precision, missed people and false alarms;
+\item a transfer test on real fog, night, rain and snow images from ACDC~\cite{sakaridis2021,sakaridis2024}, in which nothing is fitted on the real images.
+\end{itemize}
+
+% =====================================================================
+\section{Related Work}
+
+\textbf{Robustness to corruptions.} Hendrycks and Dietterich~\cite{hendrycks2019} introduced synthetic corruptions at five severities for image classifiers, and Michaelis \emph{et al.}~\cite{michaelis2019} adapted them to detection together with the mPC and rPC metrics we use. Zou \emph{et al.}~\cite{zou2023} found the original DETR to be less robust than YOLOv5 in accuracy. Becker \emph{et al.}~\cite{becker2026} evaluate YOLO variants and RT-DETR under corruption with a focus on detecting degraded inputs, and Zhang \emph{et al.}~\cite{zhang2026} show that under domain shift DETR-style real-time detectors mainly lose recall while class confusion stays low. These studies concern accuracy or monitoring rather than calibration.
+
+\textbf{Calibration of detectors.} K\"uppers \emph{et al.}~\cite{kuppers2020} defined the detection expected calibration error (D-ECE). Train-time methods improve calibration in and out of domain~\cite{munir2022,munir2023bpc,munir2023}, and Oksuz \emph{et al.}~\cite{oksuz2023} added localisation-aware calibration. Kuzucu \emph{et al.}~\cite{kuzucu2024} showed that properly designed post-hoc calibrators (Platt scaling, isotonic regression) outperform train-time methods and that the evaluation threshold matters; we therefore report two thresholds. Their study covers Faster R-CNN, D-DETR and other detectors, but not YOLO11 or RT-DETR.
+
+\textbf{Calibration under shift.} For classifiers, temperature scaling~\cite{guo2017} loses much of its benefit under dataset shift~\cite{ovadia2019}. For detectors, calibration generally worsens under shift~\cite{huseljic2022}. Closest to our setting, Mahin \emph{et al.}~\cite{mahin2026} report unsigned ECE for YOLO models, Faster R-CNN and DETR on real adverse-weather images without recalibration, and Taylor \emph{et al.}~\cite{taylor2026} calibrate decision thresholds per weather condition for a YOLO detector. We add the direction of miscalibration, an explanation of it based on error types~\cite{bolya2020}, a test of whether calibrators fitted on clean or synthetically corrupted data transfer to unseen corruptions and to real weather, and RT-DETR. Table~\ref{tab:related} summarises how the closest studies relate to ours.
+
+\begin{table}[t]
+\caption{Closest related studies. Shift: synthetic corruptions (syn.), real adverse weather (real) or other domain shift. Calib.: calibration measured. Recal.: calibration or thresholds re-fitted and tested under shift. Mech.: error-type explanation of miscalibration. F.\ R-CNN: Faster R-CNN.}
+\label{tab:related}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2.5pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lllccc}
+\toprule
+Study & Detectors & Shift & Calib. & Recal. & Mech. \\
+\midrule
+Michaelis~\cite{michaelis2019} & R-CNN family & syn. & -- & -- & -- \\
+Huseljic~\cite{huseljic2022} & DETR, F.\ R-CNN & other & \checkmark & -- & -- \\
+Munir~\cite{munir2022,munir2023bpc} & several & syn., other & \checkmark & train-time & -- \\
+Kuzucu~\cite{kuzucu2024} & F.\ R-CNN, D-DETR, \ldots & syn. & \checkmark & \checkmark & -- \\
+Mahin~\cite{mahin2026} & YOLO, F.\ R-CNN, DETR & real & unsigned & -- & -- \\
+Taylor~\cite{taylor2026} & YOLOv8x & real & \checkmark & thresholds & -- \\
+Zhang~\cite{zhang2026} & real-time DETRs & other & -- & -- & error rates \\
+\midrule
+Ours & YOLO11, RT-DETR, F.\ R-CNN & syn., real & signed & \checkmark & \checkmark \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+% =====================================================================
+\section{Method}
+
+The study is inference-only: no detector is trained or fine-tuned. Fig.~\ref{fig:pipeline} summarises the pipeline.
+
+\begin{figure}[t]
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners=2pt, align=center, font=\footnotesize, minimum height=9mm, minimum width=19mm, inner sep=2pt},
+  key/.style={box, fill=blue!8, draw=blue!60, thick},
+  arr/.style={-{Stealth[length=2mm]}, thick}]
+\node[box, minimum width=13mm] (coco) at (0,-0.85) {COCO\\val2017};
+\node[box] (cal)   at (2.4, 0)    {Calibration set\\clean + corrupted};
+\node[box] (test)  at (2.4,-1.7)  {Test set\\clean + corrupted};
+\node[box] (detc)  at (4.9, 0)    {3 detectors};
+\node[box] (dett)  at (4.9,-1.7)  {3 detectors};
+\node[box] (labc)  at (7.3, 0)    {TP / FP\\labels};
+\node[box] (labt)  at (7.3,-1.7)  {error types\\(TP, dup., loc.,\\class, backgr.)};
+\node[key] (fit)   at (9.8, 0)    {Fit calibrators\\clean-only /\\corruption-mixed};
+\node[box] (eval)  at (9.8,-1.7)  {D-ECE, sign,\\gap terms,\\decision rules};
+\draw[arr] (coco.north) |- (cal.west);
+\draw[arr] (coco.south) |- (test.west);
+\draw[arr] (cal) -- (detc);  \draw[arr] (detc) -- (labc); \draw[arr] (labc) -- (fit);
+\draw[arr] (test) -- (dett); \draw[arr] (dett) -- (labt); \draw[arr] (labt) -- (eval);
+\draw[arr, blue!60] (fit) -- node[right, font=\scriptsize, text=black] {frozen} (eval);
+\end{tikzpicture}}
+\caption{Pipeline. Calibrators are fitted on calibration images only and applied, frozen, to test images. Corruption-mixed calibrators never see the corruption they are tested on.}
+\label{fig:pipeline}
+\end{figure}
+
+\subsection{Detectors and data}
+We compare three COCO-pretrained detectors of different design. YOLO11l~\cite{yolo11} is a single-stage convolutional detector that removes duplicates with NMS. RT-DETR-L~\cite{zhao2024} is a transformer-based real-time detector that predicts a fixed set of queries without NMS. Faster R-CNN with a ResNet-50 FPN backbone~\cite{ren2015} (torchvision weights) is a two-stage detector with per-class NMS. YOLO11l and RT-DETR-L run at 640 pixels through Ultralytics; Faster R-CNN uses its default resizing (shorter side 800 pixels). All detectors keep boxes down to a score of 0.001.
+
+From COCO val2017~\cite{lin2014} we keep images with at least one non-crowd object and draw, with seed 42, two disjoint sets of 1,000 images: a \emph{calibration} set used only for fitting, and a \emph{test} set used for every measurement. Both sets are corrupted with the \texttt{imagecorruptions} library~\cite{michaelis2019} using Gaussian noise, motion blur, defocus blur, fog, contrast and JPEG compression at severities 1, 3 and 5 (Fig.~\ref{fig:corruptions}).
+
+For real adverse weather we use the labelled validation split of ACDC~\cite{sakaridis2021,sakaridis2024}, a driving dataset recorded in Switzerland: 406 images (fog 100, night 106, rain 100, snow 100) with 2,794 objects. ACDC's classes are mapped to COCO by name (person, bicycle, car, motorcycle, bus, train, truck), and \emph{rider} is counted as person. Nothing is fitted on ACDC: the clean-only calibrators are those fitted on clean COCO calibration images, and the corruption-mixed calibrators are fitted on clean plus all six corrupted COCO calibration sets.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.9\textwidth]{figures/corruption_grid.jpg}
+\caption{One test image under the six corruptions (columns) at severities 1, 3 and 5 (rows).}
+\label{fig:corruptions}
+\end{figure*}
+
+\subsection{Matching and error types}
+Within each image, detections are processed from highest to lowest score. A detection is a true positive (TP) if it overlaps a not-yet-matched ground-truth object of the same class with intersection over union (IoU) $\geq 0.5$. Following the TIDE taxonomy~\cite{bolya2020} in simplified form, every other kept box is labelled, in this order, as a \emph{duplicate} (same class, IoU $\geq 0.5$, object already matched), a \emph{localisation} error (same class, $0.1 \leq$ IoU $< 0.5$), a \emph{class} error (IoU $\geq 0.1$ with an object of another class) or \emph{background} (no overlap $\geq 0.1$). Crowd annotations are ignored.
+
+\subsection{Metrics}
+\label{sec:metrics}
+\textbf{Accuracy.} We report COCO mAP@[.5:.95], mPC (mean mAP over corrupted conditions) and $\mathrm{rPC} = \mathrm{mPC}/\mathrm{mAP}_{\text{clean}}$~\cite{michaelis2019}.
+
+\textbf{Calibration.} Let $\mathcal{D}_\tau$ be the detections with score $\geq \tau$, split into $B=10$ equal-width bins $\mathcal{D}_b$. Then~\cite{kuppers2020}
+\begin{equation}
+\DECE_{\tau} = \sum_{b=1}^{B} \frac{|\mathcal{D}_b|}{|\mathcal{D}_{\tau}|}
+\left| \bar{s}(\mathcal{D}_b) - \mathrm{prec}(\mathcal{D}_b) \right|,
+\end{equation}
+where $\bar{s}$ is the mean score and $\mathrm{prec}$ the TP fraction of a bin. The \emph{signed error} uses the same sum without the absolute value; it is positive for over-confidence and negative for under-confidence. Because the bin weights sum to one, the signed error equals the mean score minus the precision of the kept boxes, so it does not depend on the binning. We use $\tau \in \{0.3, 0.5\}$ and report $\tau=0.3$ unless stated.
+
+\textbf{Gap decomposition.} For the boxes kept at $\tau$, let $p$ be the precision and $\bar c_{TP}$, $\bar c_{FP}$ the mean confidence of correct and wrong boxes. The confidence gap, which equals the signed error, then splits exactly as
+\begin{equation}
+\bar c - p = \underbrace{(1-p)\,\bar c_{FP}}_{\text{over-confidence term}} - \underbrace{p\,(1-\bar c_{TP})}_{\text{under-confidence term}}.
+\label{eq:gap}
+\end{equation}
+The first term is the confidence carried by wrong boxes; it can be split further by error type. The second term is the confidence that correct boxes are missing. The direction of miscalibration is decided by which term is larger.
+
+\subsection{Calibrators and transfer protocol}
+With $z=\mathrm{logit}(s)$ we use temperature scaling $\sigma(z/T)$~\cite{guo2017}, Platt scaling $\sigma(az+b)$~\cite{platt1999} and isotonic regression~\cite{zadrozny2002}, fitted on calibration-set boxes with score $\geq \tau$. The \emph{clean-only} calibrators are fitted on clean calibration images. The \emph{corruption-mixed} calibrators are fitted on clean calibration images plus the corrupted calibration images of five corruptions, and tested on the sixth (leave-one-corruption-out). Boxes are always selected by their original score, so each comparison uses the same boxes. The calibration gain is $\Delta = \DECE^{\text{uncal}} - \DECE^{\text{cal}}$.
+
+\subsection{Decision rules}
+For RQ4 we fix three rules on calibration data: \emph{raw}, which keeps boxes whose raw score reaches the threshold that gave 90\% precision on clean calibration images; \emph{clean-calibrated}, which keeps boxes whose clean-fitted Platt probability is $\geq 0.5$; and \emph{remedy}, which does the same with the corruption-mixed Platt calibrator (leaving out the tested corruption). We report precision, miss rate ($1-$recall) for the person class, and false alarms per image.
+
+\subsection{Statistics and implementation}
+All intervals are 95\% percentile intervals from 500 bootstrap resamples of test images~\cite{efron1993}. The same resampled images are used for every condition and model, so differences between conditions or models are paired. The intervals describe the uncertainty from sampling test images, with the detectors, the matching and the fitted calibrators held fixed; they do not include variation from refitting the calibrators on other calibration images. The sample sizes follow from the compute budget: three detectors on 38 COCO conditions of 1,000 images each already require about 114,000 detector runs. On COCO this gives narrow intervals (for example, about $\pm0.012$ for the clean signed error of YOLO11l), enough to resolve the differences we report. The ACDC test had to run on a CPU and is limited to the validation split, so its intervals are two to five times wider; we therefore base the real-weather conclusions only on effects whose intervals exclude zero. Experiments ran in Google Colab (NVIDIA T4 for detection). Every step caches its output, and the error-type labelling was checked to reproduce the TP labels of the calibration analysis exactly. Code and results are available at \url{https://github.com/YOUR-USERNAME/detector-calibration-under-corruption}.
+
+% =====================================================================
+\section{Results}
+
+\subsection{RQ1: accuracy and the direction of miscalibration}
+
+Table~\ref{tab:overview} summarises accuracy and calibration. Faster R-CNN's clean mAP (38.2) agrees with the published torchvision value of 37.0, which supports the correctness of the pipeline. RT-DETR-L keeps the largest share of its clean accuracy under corruption (rPC 73.3\%).
+
+\begin{table*}[t]
+\caption{Accuracy (COCO mAP, \%) and calibration ($\tau=0.3$). Signed error: $+$ over-confident, $-$ under-confident; 95\% bootstrap intervals in brackets. ``Same sign'' counts the 19 test conditions (clean + 18 corrupted) whose direction matches the clean direction.}
+\label{tab:overview}
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lccccccc}
+\toprule
+Model & Clean mAP & mPC & rPC (\%) & Clean D-ECE & Clean signed error & Mean D-ECE, sev.~5 & Same sign \\
+\midrule
+YOLO11l & 53.5 & 35.0 & 65.4 & 0.110 & \textminus{}0.110 [\textminus{}0.122, \textminus{}0.098] & 0.109 & 19/19 \\
+RT-DETR-L & 55.0 & 40.3 & 73.3 & 0.094 & +0.060 [+0.051, +0.069] & 0.091 & 18/19 \\
+Faster R-CNN & 38.2 & 20.4 & 53.5 & 0.286 & +0.286 [+0.277, +0.296] & 0.294 & 19/19 \\
+\bottomrule
+\end{tabular}}
+\end{table*}
+
+Each detector has a clear direction of miscalibration on clean images, and corruption does not change it (Fig.~\ref{fig:signed}). YOLO11l is under-confident in all 19 conditions, Faster R-CNN over-confident in all 19, and RT-DETR-L over-confident in 18 (the exception, defocus blur at severity 3, is $-0.006$). Averaged over corruptions, D-ECE at severity 5 is almost identical to the clean value for all three detectors (Table~\ref{tab:overview}), so H1 and H2 are not supported. Individual corruptions do move the signed error (Table~\ref{tab:signed5}): for example, Gaussian noise pushes YOLO11l close to zero and Faster R-CNN further into over-confidence, while contrast pushes RT-DETR-L close to zero. The reliability diagrams (Fig.~\ref{fig:reliability}) show that RT-DETR-L is over-confident below a confidence of about 0.6 and slightly under-confident above it. Its direction therefore depends on the threshold: at $\tau=0.5$ RT-DETR-L is mildly under-confident in all 19 conditions (signed error between $-0.090$ and $-0.008$), whereas YOLO11l and Faster R-CNN keep their directions. At either threshold, corruption does not flip the sign for any detector.
+
+\textbf{Sensitivity to binning.} The directions cannot depend on the bins, because the signed error is bin-independent (Section~\ref{sec:metrics}). For D-ECE we repeated the analysis with 5, 15 and 20 equal-width bins and with 10 equal-count bins. The mean D-ECE per detector at severities 0 and 5 changes by at most 0.005, it stays flat under every setting, the ranking of conditions agrees closely with the 10-bin setting (Spearman $\rho \geq 0.93$ on COCO), and the growth of the residual error after Platt scaling (Section~\ref{sec:rq3}) appears under every setting. A single bin over all boxes gives a lower value for RT-DETR-L (0.060 instead of 0.094 on clean images), because its over- and under-confident ranges cancel, as the reliability diagrams show.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/full_signed_vs_severity.pdf}
+\caption{Signed calibration error ($\tau=0.3$) against severity, with 95\% bootstrap intervals. Positive: over-confident; negative: under-confident. The sign of each detector does not change with corruption.}
+\label{fig:signed}
+\end{figure*}
+
+\begin{table*}[t]
+\caption{Signed calibration error at severity 5 ($\tau=0.3$), with 95\% intervals}
+\label{tab:signed5}
+\centering
+\begin{tabular}{lccc}
+\toprule
+Corruption & YOLO11l & RT-DETR-L & Faster R-CNN \\
+\midrule
+Gaussian noise & \textminus{}0.029 [\textminus{}0.060, +0.002] & +0.067 [+0.054, +0.080] & +0.356 [+0.347, +0.366] \\
+Motion blur & \textminus{}0.103 [\textminus{}0.125, \textminus{}0.082] & +0.085 [+0.072, +0.097] & +0.336 [+0.326, +0.346] \\
+Defocus blur & \textminus{}0.118 [\textminus{}0.136, \textminus{}0.101] & +0.016 [+0.003, +0.030] & +0.292 [+0.281, +0.303] \\
+Fog & \textminus{}0.120 [\textminus{}0.133, \textminus{}0.106] & +0.046 [+0.036, +0.055] & +0.237 [+0.225, +0.251] \\
+Contrast & \textminus{}0.151 [\textminus{}0.167, \textminus{}0.136] & +0.002 [\textminus{}0.009, +0.015] & +0.190 [+0.173, +0.209] \\
+JPEG & \textminus{}0.108 [\textminus{}0.135, \textminus{}0.080] & +0.018 [+0.007, +0.029] & +0.350 [+0.338, +0.361] \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.85\textwidth]{figures/full_reliability.pdf}
+\caption{Reliability diagrams ($\tau=0.3$), clean and three corruptions at severity 5. Points above the diagonal are under-confident, points below it over-confident.}
+\label{fig:reliability}
+\end{figure*}
+
+\subsection{RQ2: what decides the direction, and what corruption changes}
+
+Table~\ref{tab:mechclean} applies the decomposition in (\ref{eq:gap}) to clean images. The three directions have different causes. YOLO11l keeps few wrong boxes (precision 0.80) but gives its correct boxes a mean confidence of only 0.74, so the under-confidence term dominates. RT-DETR-L gives its correct boxes the same mean confidence, but keeps many more wrong boxes (precision 0.54), so the over-confidence term wins by a small margin. Faster R-CNN keeps mostly wrong boxes, which still carry a mean confidence of 0.56, so it is strongly over-confident.
+
+\begin{table}[t]
+\caption{Gap decomposition on clean images ($\tau=0.3$). Over/under: the two terms of (\ref{eq:gap}); gap = over $-$ under.}
+\label{tab:mechclean}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{lccccccc}
+\toprule
+Model & Prec. & $\bar c_{TP}$ & $\bar c_{FP}$ & Over & Under & Gap & Dup. \\
+\midrule
+YOLO11l & 0.802 & 0.735 & 0.517 & 0.102 & 0.213 & \textminus{}0.110 & 0.1\% \\
+RT-DETR-L & 0.536 & 0.737 & 0.434 & 0.201 & 0.141 & +0.060 & 4.3\% \\
+Faster R-CNN & 0.390 & 0.861 & 0.558 & 0.340 & 0.054 & +0.286 & 2.6\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:mechchange} shows how the terms change from clean images to severity 5. The pattern is consistent across detectors. First, correct boxes lose confidence: $\bar c_{TP}$ falls significantly in 17 of the 18 detector--corruption pairs, which raises the under-confidence term. Second, wrong boxes increasingly come from class confusion: its share of kept boxes rises significantly in 16 of 18 pairs, from 5.0\% to 12.8\% for YOLO11l, 8.2\% to 14.5\% for RT-DETR-L and 11.0\% to 24.4\% for Faster R-CNN (Fig.~\ref{fig:composition}), while background errors decline and localisation errors stay roughly constant. This raises the over-confidence term. Because both terms grow, the net gap changes much less than either term (Fig.~\ref{fig:forces}). For YOLO11l under JPEG compression, for instance, the over-confidence term rises by $+0.053$ [$+0.039$, $+0.068$] and the under-confidence term by $+0.051$ [$+0.036$, $+0.066$], leaving the gap unchanged ($+0.002$ [$-0.025$, $+0.031$]). Where one term dominates, the gap does move: under Gaussian noise YOLO11l's precision falls by 0.20, the over-confidence term rises by $+0.082$ while the under-confidence term stays flat, and the detector moves from $-0.110$ to $-0.029$, i.e., it appears \emph{better} calibrated for the wrong reason.
+
+\begin{table*}[t]
+\caption{Change from clean to severity 5 ($\tau=0.3$), mean over the six corruptions. In brackets: number of corruptions with a significant increase ($\uparrow$) or decrease ($\downarrow$) according to paired 95\% bootstrap intervals.}
+\label{tab:mechchange}
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lccccc}
+\toprule
+Model & $\Delta \bar c_{TP}$ & $\Delta$ class-error share & $\Delta$ over-confidence term & $\Delta$ under-confidence term & $\Delta$ gap \\
+\midrule
+YOLO11l & \textminus{}0.061 (0$\uparrow$/5$\downarrow$) & +0.079 (5$\uparrow$/0$\downarrow$) & +0.028 (4$\uparrow$/2$\downarrow$) & +0.022 (5$\uparrow$/0$\downarrow$) & +0.005 (1$\uparrow$/2$\downarrow$) \\
+RT-DETR-L & \textminus{}0.064 (0$\uparrow$/6$\downarrow$) & +0.063 (5$\uparrow$/0$\downarrow$) & +0.003 (2$\uparrow$/2$\downarrow$) & +0.024 (5$\uparrow$/0$\downarrow$) & \textminus{}0.021 (1$\uparrow$/4$\downarrow$) \\
+Faster R-CNN & \textminus{}0.084 (0$\uparrow$/6$\downarrow$) & +0.133 (6$\uparrow$/0$\downarrow$) & +0.021 (4$\uparrow$/2$\downarrow$) & +0.014 (3$\uparrow$/0$\downarrow$) & +0.007 (3$\uparrow$/2$\downarrow$) \\
+\bottomrule
+\end{tabular}}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.85\textwidth]{figures/mechanism_composition.pdf}
+\caption{Composition of kept boxes ($\tau=0.3$, mean over corruptions). Class confusion grows with severity for all detectors; RT-DETR-L has the largest duplicate share.}
+\label{fig:composition}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.85\textwidth]{figures/mechanism_forces.pdf}
+\caption{The two terms of (\ref{eq:gap}) and their difference against severity ($\tau=0.3$, mean over corruptions). Both terms rise, so the gap stays nearly flat.}
+\label{fig:forces}
+\end{figure*}
+
+Contrary to H5, duplicates are most common for the NMS-free RT-DETR-L (4.3\% of kept boxes on clean images, rising to 6.6\% at severity 5, a significant increase for all six corruptions), compared with 0.1\% for YOLO11l and 2.6\% for Faster R-CNN. The ability of confidence to separate correct from wrong boxes also declines modestly (AUROC from 0.797 to 0.774 for YOLO11l, 0.871 to 0.839 for RT-DETR-L and 0.863 to 0.795 for Faster R-CNN).
+
+\subsection{RQ3: clean-only and corruption-mixed calibration}
+\label{sec:rq3}
+
+Platt scaling and isotonic regression fitted on clean images remain effective under corruption (Table~\ref{tab:cal}), but their residual error grows by a factor of about 2 to 4.5 at severity 5. Temperature scaling, with one parameter, removes much less error, although for RT-DETR-L at severity 5 it is even slightly better than the other two (0.043 against 0.050). There is one clear failure: for YOLO11l under Gaussian noise at severity 5, clean-fitted Platt scaling makes calibration worse (gain $-0.025$). Noise removes most of YOLO11l's under-confidence, but the calibrator still raises its scores.
+
+\begin{table}[t]
+\caption{D-ECE ($\tau=0.3$) with clean-only calibrators, mean over corruptions}
+\label{tab:cal}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{llcccc}
+\toprule
+Model & Sev. & None & Temp. & Platt & Isotonic \\
+\midrule
+YOLO11l & clean & 0.110 & 0.082 & 0.022 & 0.019 \\
+ & 5 & 0.107 & 0.088 & 0.039 & 0.037 \\
+\midrule
+RT-DETR-L & clean & 0.092 & 0.066 & 0.018 & 0.013 \\
+ & 5 & 0.091 & 0.043 & 0.050 & 0.051 \\
+\midrule
+Faster R-CNN & clean & 0.286 & 0.241 & 0.011 & 0.013 \\
+ & 5 & 0.294 & 0.264 & 0.049 & 0.049 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Corruption-mixed calibration (Table~\ref{tab:remedy}, Fig.~\ref{fig:remedy}) gives a consistent but small improvement for RT-DETR-L: Platt and isotonic reduce D-ECE by a further 0.016--0.019 at severities 3--5, are significantly better than clean-only calibration in 11--12 of 18 held-out cases, and are never significantly worse. For YOLO11l the improvement is about 0.003, and for Faster R-CNN results are mixed. H4 is therefore supported only for RT-DETR-L.
+
+\begin{table}[t]
+\caption{Corruption-mixed minus clean-only gain ($\tau=0.3$): mean at severities 3--5, and number of the 18 held-out cases (6 corruptions $\times$ 3 severities) that are significantly better or worse}
+\label{tab:remedy}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{llccc}
+\toprule
+Model & Calibrator & Mean diff. & Better & Worse \\
+\midrule
+YOLO11l & Temperature & +0.002 & 14 & 0 \\
+ & Platt & +0.003 & 4 & 1 \\
+ & Isotonic & +0.003 & 6 & 1 \\
+\midrule
+RT-DETR-L & Temperature & +0.002 & 8 & 0 \\
+ & Platt & +0.016 & 11 & 0 \\
+ & Isotonic & +0.019 & 12 & 0 \\
+\midrule
+Faster R-CNN & Temperature & +0.000 & 1 & 1 \\
+ & Platt & +0.001 & 8 & 3 \\
+ & Isotonic & +0.001 & 8 & 3 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/full_remedy_vs_baseline.pdf}
+\caption{Corruption-mixed minus clean-only calibration gain (Platt, $\tau=0.3$) for each held-out corruption, with paired 95\% bootstrap intervals. Positive values favour the corruption-mixed calibrator.}
+\label{fig:remedy}
+\end{figure*}
+
+\subsection{RQ4: consequences at a fixed decision rule}
+
+The raw rule, set to give 90\% precision on clean calibration images, still delivers 85--91\% precision at severity 5 (Table~\ref{tab:decision}). The effect of corruption appears instead as missed objects: the miss rate for people rises from 43.3\% to 72.1\% for YOLO11l, from 41.7\% to 68.3\% for RT-DETR-L and from 44.1\% to 82.1\% for Faster R-CNN. The calibrated rules use a lower effective threshold. They miss significantly fewer people in every detector--corruption pair at severity 5 (3.3 to 11.9 percentage points), but produce about two to three times as many false alarms (Fig.~\ref{fig:decision}). Calibration thus moves the operating point; it does not remove the trade-off.
+
+\begin{table}[t]
+\caption{Decision rules: precision for all classes (\%), person miss rate (\%) and person false alarms per image (FA), mean over corruptions}
+\label{tab:decision}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2.2pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{llccccc}
+\toprule
+ & & \multicolumn{2}{c}{Precision} & \multicolumn{2}{c}{Person miss} & FA \\
+\cmidrule(lr){3-4}\cmidrule(lr){5-6}
+Model & Rule & clean & sev.~5 & clean & sev.~5 & sev.~5 \\
+\midrule
+YOLO11l & raw (90\% promise) & 90.5 & 88.3 & 43.3 & 72.1 & 0.028 \\
+ & clean-calibrated & 84.3 & 78.7 & 32.0 & 64.2 & 0.079 \\
+ & remedy & 83.8 & 78.3 & 31.7 & 63.9 & 0.083 \\
+\midrule
+RT-DETR-L & raw (90\% promise) & 90.6 & 90.9 & 41.7 & 68.3 & 0.028 \\
+ & clean-calibrated & 86.1 & 85.9 & 35.0 & 63.4 & 0.054 \\
+ & remedy & 84.1 & 84.3 & 32.7 & 61.8 & 0.066 \\
+\midrule
+Faster R-CNN & raw (90\% promise) & 88.7 & 85.5 & 44.1 & 82.1 & 0.043 \\
+ & clean-calibrated & 81.5 & 74.2 & 34.0 & 76.6 & 0.114 \\
+ & remedy & 80.8 & 73.1 & 33.2 & 76.2 & 0.123 \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/decision_cost_person.pdf}
+\caption{Person miss rate (top) and person precision (bottom) under the three decision rules, mean over corruptions.}
+\label{fig:decision}
+\end{figure}
+
+\subsection{Real adverse weather (ACDC)}
+
+Table~\ref{tab:acdc} repeats the analysis on the real ACDC images. Each detector keeps the direction it had on COCO in all four conditions: YOLO11l is under-confident (signed error $-0.174$ to $-0.184$), RT-DETR-L mildly over-confident ($+0.048$ to $+0.071$) and Faster R-CNN strongly over-confident ($+0.243$ to $+0.321$). At $\tau=0.5$, RT-DETR-L is again mildly under-confident or close to zero, as on COCO. The mechanism also carries over in part: correct boxes are less confident than on clean COCO for YOLO11l ($\bar c_{TP}$ 0.64--0.67 against 0.74) and, at night, for RT-DETR-L (0.68 against 0.74), and class confusion makes up a larger share of kept boxes for YOLO11l (7.9--11.4\% against 5.0\%) and RT-DETR-L (11.9--20.8\% against 8.2\%). Unlike on COCO, the two terms do not cancel for YOLO11l: its precision stays at about 0.8, so the over-confidence term does not grow, while the under-confidence term rises from 0.213 to 0.27--0.28, and its D-ECE rises from 0.110 to 0.175--0.186. For Faster R-CNN, the night images lower precision to 0.31, which makes it the most over-confident condition.
+
+Calibrators fitted on clean COCO transfer to the real images. Clean-only Platt scaling lowers D-ECE to 0.078--0.085 for YOLO11l, 0.034--0.058 for RT-DETR-L and 0.040--0.054 for Faster R-CNN, from 0.100--0.321 without calibration. The corruption-mixed calibrator, however, is not significantly better than the clean-only one in any of the 12 detector--condition pairs (Platt; the same holds for isotonic regression except YOLO11l in snow). Mixing synthetic corruptions into calibration therefore did not help on real weather.
+
+For people, the raw rule misses 56--87\% of persons, most at night and in rain, and still delivers 85--94\% precision over all classes. The calibrated rules again miss fewer people (significantly in 11 of 12 detector--condition pairs for the clean-calibrated rule; not significant for RT-DETR-L in rain) at the cost of more false alarms, for example 0.05 to 0.19 false person alarms per image for Faster R-CNN in rain.
+
+\begin{table*}[t]
+\caption{Real adverse weather (ACDC validation split, $\tau=0.3$). Signed error with 95\% bootstrap interval; prec., $\bar c_{TP}$, over/under: terms of (\ref{eq:gap}); class: class-error share of kept boxes (\%); Platt: D-ECE after clean-only Platt scaling; mixed $-$ clean: difference in Platt gain between the corruption-mixed and clean-only calibrators (positive favours mixed), with paired 95\% interval; miss: person miss rate (\%) under the raw / clean-calibrated rule. Nothing is fitted on ACDC.}
+\label{tab:acdc}
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llcccccccccc}
+\toprule
+Model & Weather & D-ECE & Signed error & Prec. & $\bar c_{TP}$ & Over & Under & Class (\%) & Platt & Mixed $-$ clean & Miss raw / cal. \\
+\midrule
+YOLO11l & fog & 0.175 & \textminus{}0.174 [\textminus{}0.204, \textminus{}0.142] & 0.82 & 0.67 & 0.092 & 0.266 & 11.4 & 0.083 & +0.013 [\textminus{}0.009, +0.019] & 69.9 / 56.2 \\
+ & night & 0.176 & \textminus{}0.176 [\textminus{}0.238, \textminus{}0.118] & 0.78 & 0.64 & 0.107 & 0.284 & 8.3 & 0.085 & +0.004 [\textminus{}0.030, +0.017] & 84.1 / 78.6 \\
+ & rain & 0.185 & \textminus{}0.182 [\textminus{}0.218, \textminus{}0.151] & 0.81 & 0.66 & 0.090 & 0.272 & 7.9 & 0.078 & +0.009 [\textminus{}0.005, +0.022] & 87.3 / 76.8 \\
+ & snow & 0.186 & \textminus{}0.184 [\textminus{}0.214, \textminus{}0.150] & 0.82 & 0.67 & 0.089 & 0.273 & 9.1 & 0.079 & +0.011 [\textminus{}0.011, +0.015] & 74.1 / 62.4 \\
+\midrule
+RT-DETR-L & fog & 0.138 & +0.071 [+0.051, +0.092] & 0.53 & 0.73 & 0.212 & 0.141 & 20.8 & 0.058 & \textminus{}0.002 [\textminus{}0.019, +0.014] & 63.0 / 53.4 \\
+ & night & 0.100 & +0.057 [+0.008, +0.104] & 0.51 & 0.68 & 0.220 & 0.163 & 11.9 & 0.041 & \textminus{}0.004 [\textminus{}0.028, +0.027] & 80.8 / 77.5 \\
+ & rain & 0.119 & +0.048 [+0.025, +0.070] & 0.52 & 0.71 & 0.201 & 0.153 & 14.8 & 0.042 & +0.003 [\textminus{}0.013, +0.017] & 82.4 / 81.0 \\
+ & snow & 0.120 & +0.048 [+0.025, +0.074] & 0.53 & 0.71 & 0.202 & 0.153 & 17.8 & 0.034 & \textminus{}0.011 [\textminus{}0.032, +0.012] & 70.6 / 67.6 \\
+\midrule
+Faster R-CNN & fog & 0.243 & +0.243 [+0.217, +0.271] & 0.47 & 0.87 & 0.303 & 0.061 & 14.1 & 0.054 & +0.011 [\textminus{}0.002, +0.018] & 56.2 / 42.5 \\
+ & night & 0.321 & +0.321 [+0.291, +0.350] & 0.31 & 0.85 & 0.369 & 0.048 & 10.0 & 0.046 & \textminus{}0.013 [\textminus{}0.025, +0.005] & 81.3 / 74.7 \\
+ & rain & 0.283 & +0.283 [+0.261, +0.303] & 0.40 & 0.86 & 0.339 & 0.056 & 12.8 & 0.040 & \textminus{}0.001 [\textminus{}0.016, +0.011] & 81.7 / 73.2 \\
+ & snow & 0.249 & +0.249 [+0.230, +0.271] & 0.43 & 0.85 & 0.314 & 0.064 & 10.8 & 0.049 & +0.007 [\textminus{}0.006, +0.014] & 64.7 / 57.6 \\
+\bottomrule
+\end{tabular}}
+\end{table*}
+
+% =====================================================================
+\section{Discussion}
+\label{sec:discussion}
+
+The main lesson is that a stable calibration error under corruption does not mean stable behaviour. Corruption pushes confidence in two directions at once: correct boxes become less confident, and class-confused boxes become more common. Measured as a single number, these effects cancel. Measured separately, they show that a detector which looks equally well calibrated in fog and in clear conditions is in fact making different mistakes. A practitioner who checks only D-ECE under corruption would draw the wrong conclusion; reporting the signed error and the two terms of (\ref{eq:gap}) makes the difference visible at little cost.
+
+The real-weather results support the same reading while showing that the cancellation is not guaranteed. On ACDC the directions of all three detectors are unchanged, and for YOLO11l and RT-DETR-L the same two effects appear, lower confidence for correct boxes and more class confusion; for YOLO11l, however, the second effect is too weak to offset the first, so its under-confidence grows. Whether D-ECE stays flat therefore depends on the balance of two separate effects, which is a further reason to report them separately. Because ACDC also differs from COCO in scene content and camera, these differences combine weather with a change of domain.
+
+The decomposition also explains why the three detectors differ. The direction is mostly set on clean data by how many wrong boxes a detector keeps above the threshold and how much confidence it gives its correct boxes. YOLO11l's NMS leaves almost no duplicates and its correct boxes are under-scored; RT-DETR-L, which has no NMS, keeps more duplicates and wrong boxes. This last point is the opposite of what we expected (H5): set prediction does not guarantee unique detections, and its duplicates increase under corruption. Because the three detectors also differ in training recipe, input size and post-processing, these differences describe the evaluated configurations and should not be read as properties of convolutional, transformer or two-stage designs in general.
+
+For deployment, clean-fitted Platt or isotonic calibration is far better than none, but its residual error grows under corruption and it can fail when corruption removes the miscalibration it was fitted to correct, as for YOLO11l under noise. Fitting on a mix of corruptions is cheap and helped RT-DETR-L on held-out synthetic corruptions, but it brought no significant gain on real weather, so synthetic corruptions are not a substitute for in-domain calibration data. At a fixed decision rule, the larger risk under corruption is missed objects, not loss of precision, so evaluations for safety-critical use should report recall at the operating point alongside calibration.
+
+% =====================================================================
+\section{Limitations}
+
+The real-weather test uses only the 406-image ACDC validation split, which the compute budget allowed, so its intervals are wide, and it mixes weather with a change of domain (driving scenes from one camera); ACDC's clear-weather reference images could separate the two in future work. Bicycles are too rare in this split for a separate analysis, and riders are counted as persons. We use a 1,000-image subset of COCO and three detectors, which differ in more than their architecture (training recipe, input size, post-processing); our conclusions apply to these models. Faster R-CNN outputs one box per class from each proposal, which inflates its class-confusion share and low-precision boxes. D-ECE at IoU 0.5 ignores localisation quality, which localisation-aware metrics~\cite{oksuz2023,kuzucu2024} would capture, and Mahin \emph{et al.}'s ECE values~\cite{mahin2026} are not directly comparable to ours because the metrics differ.
+
+% =====================================================================
+\section{Conclusion}
+
+We studied the confidence calibration of YOLO11l, RT-DETR-L and Faster R-CNN under six image corruptions. Each detector keeps its own direction of miscalibration under corruption, and the average calibration error stays nearly flat. This stability is misleading: corruption lowers the confidence of correct boxes and increases class-confusion errors, and the two effects cancel in the aggregate. On real fog, night, rain and snow images the directions are unchanged and, for YOLO11l and RT-DETR-L, the same two effects appear, although for YOLO11l they no longer cancel. Clean-fitted Platt and isotonic calibration remain useful on synthetic and real degradations, corruption-mixed calibration helps only the transformer detector on synthetic corruptions and not on real weather, and at a fixed decision rule degradation mostly costs missed objects. We recommend reporting the sign and the components of calibration error, not only its size, when detectors are evaluated outside clean conditions.
+
+\textit{Future work.} The study should be extended to the full COCO validation set, all fifteen corruptions at five severities, the complete labelled part of ACDC and further detector families such as DINO and other YOLO and DETR variants, to test whether the stable directions and the cancellation generalise. Comparing against detection-tailored calibrators~\cite{kuzucu2024} and localisation-aware calibration error~\cite{oksuz2023} would show whether the two effects persist when localisation quality is considered, and ACDC's clear-weather reference images allow the effect of weather to be separated from the change of domain. Finally, because the over- and under-confidence terms change in different ways, a calibrator that corrects them separately, for example by treating class-confused boxes differently, may transfer better to real adverse weather than the single-score calibrators studied here.
+
+% =====================================================================
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

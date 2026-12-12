@@ -1,0 +1,16 @@
+# Developed and run on Google Colab (Python 3, December 2026).
+# Colab already provides torch, torchvision, numpy, pandas, scipy, scikit-learn, matplotlib and Pillow.
+# For exact versions, run `pip freeze` in the Colab session (Section 8 of the notebook prints them).
+ultralytics
+torch
+torchvision
+pycocotools
+imagecorruptions
+numpy
+pandas
+scipy
+scikit-learn
+matplotlib
+Pillow
+tqdm
+nbformat
