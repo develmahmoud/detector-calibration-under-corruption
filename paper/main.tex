@@ -16,8 +16,8 @@
 
 \begin{document}
 
-\title{Stable Calibration Error, Shifting Causes:\\
-Object Detectors Under Image Corruption and Adverse Weather}
+\title{Stable Aggregate Calibration Error, Changing Mechanisms:\\
+Object Detectors Under Synthetic Corruption and Real Adverse Weather}
 
 \author{\IEEEauthorblockN{Mahmoud Muhammad Sani}
 \IEEEauthorblockA{\textit{Artificial Intelligence and Cognitive Systems} \\
@@ -167,7 +167,7 @@ With $z=\mathrm{logit}(s)$ we use temperature scaling $\sigma(z/T)$~\cite{guo201
 For RQ4 we fix three rules on calibration data: \emph{raw}, which keeps boxes whose raw score reaches the threshold that gave 90\% precision on clean calibration images; \emph{clean-calibrated}, which keeps boxes whose clean-fitted Platt probability is $\geq 0.5$; and \emph{remedy}, which does the same with the corruption-mixed Platt calibrator (leaving out the tested corruption). We report precision, miss rate ($1-$recall) for the person class, and false alarms per image.
 
 \subsection{Statistics and implementation}
-All intervals are 95\% percentile intervals from 500 bootstrap resamples of test images~\cite{efron1993}. The same resampled images are used for every condition and model, so differences between conditions or models are paired. The intervals describe the uncertainty from sampling test images, with the detectors, the matching and the fitted calibrators held fixed; they do not include variation from refitting the calibrators on other calibration images. The sample sizes follow from the compute budget: three detectors on 38 COCO conditions of 1,000 images each already require about 114,000 detector runs. On COCO this gives narrow intervals (for example, about $\pm0.012$ for the clean signed error of YOLO11l), enough to resolve the differences we report. The ACDC test had to run on a CPU and is limited to the validation split, so its intervals are two to five times wider; we therefore base the real-weather conclusions only on effects whose intervals exclude zero. Experiments ran in Google Colab (NVIDIA T4 for detection). Every step caches its output, and the error-type labelling was checked to reproduce the TP labels of the calibration analysis exactly. Code and results are available at \url{https://github.com/YOUR-USERNAME/detector-calibration-under-corruption}.
+All intervals are 95\% percentile intervals from 500 bootstrap resamples of test images~\cite{efron1993}. The same resampled images are used for every condition and model, so differences between conditions or models are paired. The intervals describe the uncertainty from sampling test images, with the detectors, the matching and the fitted calibrators held fixed; they do not include variation from refitting the calibrators on other calibration images. The sample sizes follow from the compute budget: three detectors on 38 COCO conditions of 1,000 images each already require about 114,000 detector runs. On COCO this gives narrow intervals (for example, about $\pm0.012$ for the clean signed error of YOLO11l), enough to resolve the differences we report. The ACDC test had to run on a CPU and is limited to the validation split, so its intervals are two to five times wider; we therefore base the real-weather conclusions only on effects whose intervals exclude zero. Experiments ran in Google Colab (NVIDIA T4 for detection). Every step caches its output, and the error-type labelling was checked to reproduce the TP labels of the calibration analysis exactly. Code and results are available at \url{https://github.com/develmahmoud/detector-calibration-under-corruption}.
 
 % =====================================================================
 \section{Results}

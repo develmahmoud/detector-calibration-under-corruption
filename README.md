@@ -1,6 +1,6 @@
-# Stable Calibration Error, Shifting Causes
+# Stable Aggregate Calibration Error, Changing Mechanisms
 
-**Confidence calibration of object detectors under image corruption and adverse weather**
+**Object detectors under synthetic corruption and real adverse weather**
 
 Code, results and paper for a course project in *Artificial Intelligence and Cognitive Systems* by Mahmoud Muhammad Sani (2026).
 
@@ -62,7 +62,7 @@ This repository contains **no images or annotations**. COCO val2017 is downloade
 
 If you use this code or these results, please cite the paper (see `CITATION.cff`):
 
-> M. M. Sani, "Stable Calibration Error, Shifting Causes: Object Detectors Under Image Corruption and Adverse Weather," course project report, Artificial Intelligence and Cognitive Systems, 2026.
+> M. M. Sani, "Stable Aggregate Calibration Error, Changing Mechanisms: Object Detectors Under Synthetic Corruption and Real Adverse Weather," course project report, Artificial Intelligence and Cognitive Systems, 2026.
 
 ## License
 
